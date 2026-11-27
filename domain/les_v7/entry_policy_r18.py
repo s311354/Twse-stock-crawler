@@ -46,7 +46,7 @@ def tactical_valuation_grade(receipt, *, current_price, cutoff=None):
 
 
 def assess(quality, gates, valuation_receipt, *, symbol, cutoff, current_price,
-           setup_variant=None):
+           setup_variant=None, scoped_evidence=False):
     """Return independent core and tactical routes sharing one native gate set."""
     from domain.les_v7.entry_policy_r9 import _assess
     from domain.les_v7.entry_policy_r15 import TACTICAL_SETUP
@@ -58,6 +58,12 @@ def assess(quality, gates, valuation_receipt, *, symbol, cutoff, current_price,
     core_grade = valuation_grade(valuation_receipt, current_price=current_price)
     tactical_grade = tactical_valuation_grade(valuation_receipt,
         current_price=current_price, cutoff=cutoff)
+    if scoped_evidence and tactical_grade["state"] == "UNKNOWN":
+        from domain.les_v7.evidence_r27 import bound_premise_failure
+        fail = bound_premise_failure(valuation_receipt,
+            gate=next((g for g in gates if g.gate_id == "VALUATION"), None), cutoff=cutoff)
+        if fail is not None:
+            tactical_grade = dict(tactical_grade, state="BLOCKED", reason=fail)
     core = _assess(quality, gates, valuation_receipt, symbol=symbol, cutoff=cutoff,
         current_price=current_price, admission_policy=fixed, valuation_result=core_grade)
     tactical = _assess(quality, gates, valuation_receipt, symbol=symbol, cutoff=cutoff,

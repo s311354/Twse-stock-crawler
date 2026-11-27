@@ -182,6 +182,9 @@ def validate_report(report: dict) -> None:
         validate_fr2_report(report)
         return
     envelope, diagnostics = report["envelope"], report["diagnostics"]
+    if "individual_cash_reconciliation_r28" in diagnostics:
+        from domain.les_v7.individual_cash_r28 import validate_diagnostic
+        validate_diagnostic(report)
     event = envelope["event"]
     baseline = diagnostics.get("rule_baseline")
     from domain.les_v7.rule_baseline import (ENVELOPE_SCHEMA as BASELINE_ENVELOPE_SCHEMA,
@@ -319,6 +322,15 @@ def validate_report(report: dict) -> None:
             and all(r["state"] == "PASS" for r in diagnostics["gate_receipts"]))
         minima = (baseline["policy"].get("unified_technical_policy", {}) if baseline else {})
         threshold = (minima.get("buy_minimum", 72) if confirmed else minima.get("small_minimum", 62)) if baseline else (80 if confirmed else 72)
+        if baseline and not confirmed and not diagnostics.get("daily_input_errors"):
+            from domain.les_v7.policy_r30 import BASELINE_VERSION as R30
+            from domain.les_v7.policy_r31 import BASELINE_VERSION as R31
+            receipt_key = {R30: "r30_starter", R31: "r31_starter"}.get(baseline_policy["policy_version"])
+            # validate_rule_baseline_report above reproduced the entire route (including
+            # this receipt), decision and score from the original inputs. Only that
+            # verified starter uses its policy's minimum, not the generic small minimum.
+            if receipt_key and diagnostics["r19_route_evaluation"][receipt_key]["eligible_before_score"] is True:
+                threshold = baseline_policy["score_adjustment_policy"]["verified_tactical_policy"]["starter_minimum"]
         if (score["final_score"] is None or score["final_score"] < threshold
                 or not eligible
                 or diagnostics["confirmed" if confirmed else "starter"] is not True

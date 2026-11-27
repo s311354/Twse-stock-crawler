@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -87,6 +88,8 @@ def next_sessions(signal_date: str, trade_date: str, calendar=None) -> list[str]
 
 
 def main() -> int:
+    if os.environ.get("AISTOCK_EXECUTION_HANDSHAKE") == "1":
+        print("AISTOCK_EXECUTION_READY", file=sys.stderr, flush=True)
     try:
         raw = sys.stdin.buffer.read(MAX_BYTES + 1)
         if len(raw) > MAX_BYTES:

@@ -99,11 +99,13 @@ def v7_report_binding(encoded: str) -> V7ReportBinding:
                 raise ValueError("V7_BINDING_NON_SCALAR_PROJECTION")
             authorization = report.get("pae_authorization") or {}
             account = authorization.get("account") or {}
+            # Valid, unauthorized diagnostic reports may have null positions.
+            # They remain unauthorized; this header never supplies an account.
             result = V7ReportBinding(report["symbol"], report["envelope"]["event"]["cutoff_at"],
                 report["signal_date"], report["diagnostics"]["features"]["close"],
                 tuple(projection.items()), authorization.get("authorized") is True,
                 account.get("value"), account.get("available_cash"),
-                tuple((p["symbol"], p["shares"]) for p in account.get("positions", ())))
+                tuple((p["symbol"], p["shares"]) for p in (account.get("positions") or ())))
             count_work("v7_report_binding_builds")
             return result
 

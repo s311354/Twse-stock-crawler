@@ -80,12 +80,22 @@ def _authorize_validated(report: Mapping, account: Mapping | None) -> dict:
     from domain.les_v7.policy_r17 import BASELINE_VERSION as r17_version
     from domain.les_v7.policy_r18 import BASELINE_VERSION as r18_version
     from domain.les_v7.policy_r19 import BASELINE_VERSION as r19_version
+    from domain.les_v7.policy_r29 import BASELINE_VERSION as r29_version
+    from domain.les_v7.policy_r30 import BASELINE_VERSION as r30_version
+    from domain.les_v7.policy_r31 import BASELINE_VERSION as r31_version
+    baseline_version = (diagnostics.get("rule_baseline") or {}).get("policy", {}).get("policy_version")
+    verified_starter_version = ({r29_version: "R29", r30_version: "R30", r31_version: "R31"}.get(baseline_version)
+                                if signal == "BUY_SMALL" else None)
     r14 = (diagnostics.get("rule_baseline") or {}).get("policy", {}).get("policy_version") == r14_version
     r17 = (diagnostics.get("rule_baseline") or {}).get("policy", {}).get("policy_version") == r17_version
     r18 = (diagnostics.get("rule_baseline") or {}).get("policy", {}).get("policy_version") == r18_version
     r19 = (diagnostics.get("rule_baseline") or {}).get("policy", {}).get("policy_version") == r19_version
     r16 = (diagnostics.get("rule_baseline") or {}).get("policy", {}).get("policy_version") in {r16_version, r17_version, r18_version, r19_version}
     r15 = (diagnostics.get("rule_baseline") or {}).get("policy", {}).get("policy_version") in {r15_version, r16_version, r17_version, r18_version, r19_version}
+    if verified_starter_version:
+        # At a discounted limit, cap both cost and marked exposure, net of existing holdings.
+        # Use the bound route loss budget rather than the older generic starter fraction.
+        r16 = r15 = True
     if graded and admission.get("buy_allowed" if signal == "BUY" else "small_allowed") is not True:
         reasons.append("R9_ENTRY_ADMISSION_NOT_ALLOWED")
     if (len(gates) != len(REQUIRED_GATES) or {g["gate_id"] for g in gates} != REQUIRED_GATES
@@ -207,6 +217,9 @@ def _authorize_validated(report: Mapping, account: Mapping | None) -> dict:
                 result.update(policy_version="LES_V7_PAE_SIGNAL_AUTHORIZATION_R8",
                     risk_basis="R19_REPRICED_BOUND_COSTS_AT_ENTRY_BAND_LIMIT",
                     position_cap_basis="R19_MIN_TOTAL_CAPS_LESS_SIGNAL_CLOSE_EXPOSURE_AND_PLAN_RISK")
+            if verified_starter_version:
+                result.update(policy_version=f"LES_V7_PAE_VERIFIED_STARTER_AUTHORIZATION_{verified_starter_version}",
+                    position_cap_basis=f"{verified_starter_version}_WARNING_CAP_LESS_HELD_EXPOSURE_AND_PLAN_RISK")
     if envelope["model"].get("model_status") == "RULE_BASED_BASELINE":
         # Old quota arithmetic is retained; R9 has explicit total-position caps.
         # Bind the separately

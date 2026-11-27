@@ -176,18 +176,38 @@ class PortfolioLifecyclePolicyV2:
             selected = security
             selected_target = target
             break
+        tactical = False
+        if selected is None:
+            from domain.les_v7.pae_starter_r26 import tactical_starter_ready
+            from domain.les_v7.policy_r26 import starter_policy
+            # Normal CER-qualified admission has priority. This explicit R26
+            # route may fill ONE empty fourth slot without a long-horizon CER
+            # improvement claim. No incumbent is sold/replaced by this route.
+            for security in sorted(request.candidates,key=lambda item:(-float(item.quality_score or 0.),item.stock_id)):
+                if not tactical_starter_ready(security):continue
+                target, _ = self.weights.target_weight(request,security,
+                    self.weights.cash_capacity(request),excluded_holding=None)
+                target = min(target,starter_policy()["maximum_weight"])
+                if target <= self.config.epsilon:continue
+                selected,selected_target,tactical = security,target,True
+                break
         for security in request.candidates:
             evaluation = evaluations[security.stock_id]
             if selected is not None and security.stock_id == selected.stock_id:
+                if tactical:
+                    from dataclasses import replace
+                    evaluation = replace(evaluation,executable_candidate=True,
+                        blocking_reasons=tuple(r for r in evaluation.blocking_reasons if r != "CER_BELOW_REQUIRED_RETURN"))
                 lines.append(
                     self.weights.candidate_line(
                         security,
                         evaluation,
                         PortfolioActionV2.STARTER,
                         selected_target,
-                        ("OPEN_SLOT_ADMISSION_PASS",),
+                        (("R26_NATIVE_TACTICAL_OPEN_SLOT", "LONG_HORIZON_CER_DIAGNOSTIC_ONLY")
+                            if tactical else ("OPEN_SLOT_ADMISSION_PASS",)),
                         (),
-                        portfolio_improvement=True,
+                        portfolio_improvement=not tactical,
                     )
                 )
             else:

@@ -407,6 +407,22 @@ class PortfolioAllocationV2Pipeline:
                 native_valuation_gate = admission["valuation"]["native_state"]
                 security_type = R9PortfolioSecurityV2
                 policy_options["entry_admission_json"] = json.dumps(admission, sort_keys=True, allow_nan=False)
+                from domain.les_v7.policy_r26 import BASELINE_VERSION as r26_version
+                from domain.les_v7.rule_score_r28 import BASELINE_VERSION as r28_version
+                from domain.les_v7.policy_r29 import BASELINE_VERSION as r29_version
+                from domain.les_v7.policy_r31 import BASELINE_VERSION as r31_version
+                from domain.les_v7.policy_r30 import BASELINE_VERSION as r30_version
+                baseline = report["diagnostics"].get("rule_baseline", {}).get("policy", {})
+                if baseline.get("policy_version") in {r26_version, r28_version, r29_version, r30_version, r31_version}:
+                    from domain.les_v7.pae_starter_r26 import (R26PortfolioSecurityV2, R28PortfolioSecurityV2,
+                        R29PortfolioSecurityV2, R30PortfolioSecurityV2, R31PortfolioSecurityV2)
+                    from domain.les_v7.contracts import identity
+                    security_type = {r26_version:R26PortfolioSecurityV2, r28_version:R28PortfolioSecurityV2,
+                                     r29_version:R29PortfolioSecurityV2,
+                                     r30_version:R30PortfolioSecurityV2, r31_version:R31PortfolioSecurityV2}[baseline["policy_version"]]
+                    policy_options["native_baseline_policy_id"] = identity(baseline)
+                    policy_options["native_market"] = baseline["market"]
+
                 # Native quota is incremental; PAE's field is a TOTAL target.
                 # At/above the new cap, retain holdings with no automatic trim.
                 position_cap = current_weight + float(decision.value("Position Fraction") or 0.)

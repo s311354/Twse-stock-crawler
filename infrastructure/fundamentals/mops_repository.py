@@ -226,11 +226,12 @@ class MopsRepository:
     def load_financial_audit_evidence(self, symbol, as_of, *, periods, uow=None):
         return self.queries.load_financial_audit_evidence(symbol, as_of, periods=periods, uow=uow)
 
-    def load_v7_financial_sources(self, symbol, as_of, *, periods, uow=None, source_repair=False, market="TWSE", audit_repair_r7=False):
+    def load_v7_financial_sources(self, symbol, as_of, *, periods, uow=None, source_repair=False, market="TWSE", audit_repair_r7=False, cash_diagnostic_r28=False):
         return self.queries.load_v7_financial_sources(symbol, as_of, periods=periods, uow=uow,
-            **({"source_repair": True, "market": market} if source_repair else {}),
-            **({"audit_repair_r7": True, **({"market": market} if not source_repair else {})}
-               if audit_repair_r7 else {}))
+            **({"market": market} if source_repair or audit_repair_r7 or cash_diagnostic_r28 else {}),
+            **({"source_repair": True} if source_repair else {}),
+            **({"cash_diagnostic_r28": True} if cash_diagnostic_r28 else {}),
+            **({"audit_repair_r7": True} if audit_repair_r7 else {}))
 
     def load_filed_financials(
         self,

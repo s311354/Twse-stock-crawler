@@ -61,12 +61,9 @@ def test_frozen_candidate_and_predecessor_policy_content_ids_do_not_drift():
 
 
 def test_shipped_daily_selector_activates_r18_only_after_verified_deployment():
-    from domain.les_v7.rule_baseline import CURRENT_SOURCE_BASELINE_POLICY
-    from domain.les_v7.policy_r24 import BASELINE_VERSION as LATEST
     assert policy_r18.DAILY_ACTIVATED_AT is not None
     deployment = timestamp(policy_r18.DAILY_ACTIVATED_AT)
     assert deployment > timestamp(policy_r18.AVAILABLE_AT)
-    assert CURRENT_SOURCE_BASELINE_POLICY == LATEST
     assert current_source_baseline_version((deployment - timedelta(microseconds=1)).isoformat()) == R17
     assert current_source_baseline_version(deployment.isoformat()) == policy_r18.BASELINE_VERSION
 

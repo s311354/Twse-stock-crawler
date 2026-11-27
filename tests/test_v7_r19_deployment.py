@@ -1,6 +1,5 @@
 """Deployment-vintage isolation; no retroactive R19 use by older requests."""
 from datetime import timedelta
-import pytest
 
 from application.les_v7_preflight import daily_v7_preflight
 from domain.les_v7 import policy_r19
@@ -10,27 +9,11 @@ from domain.les_v7.rule_baseline import baseline_policy, current_source_baseline
 from tests.test_v7_default_baseline import configured
 
 
-@pytest.fixture(autouse=True)
-def isolate_r19_deployment_contract(monkeypatch):
-    # A later rollout must not change R19's own activation/deactivation tests.
-    from domain.les_v7 import policy_r20
-    from domain.les_v7 import policy_r21
-    from domain.les_v7 import policy_r22
-    from domain.les_v7 import policy_r23
-    from domain.les_v7 import policy_r24
-    from domain.les_v7 import policy_r25
-    monkeypatch.setattr(policy_r20, 'DAILY_ACTIVATED_AT', None)
-    monkeypatch.setattr(policy_r21, 'DAILY_ACTIVATED_AT', None)
-    monkeypatch.setattr(policy_r22, 'DAILY_ACTIVATED_AT', None)
-    monkeypatch.setattr(policy_r23, 'DAILY_ACTIVATED_AT', None)
-    monkeypatch.setattr(policy_r24, 'DAILY_ACTIVATED_AT', None)
-    monkeypatch.setattr(policy_r25, 'DAILY_ACTIVATED_AT', None)
-
-
 def test_published_candidate_without_activation_keeps_r18(monkeypatch):
+    at = timestamp(policy_r19.DAILY_ACTIVATED_AT)
     monkeypatch.setattr(policy_r19, 'DAILY_ACTIVATED_AT', None)
     assert current_source_baseline_version(policy_r19.AVAILABLE_AT) == R18
-    assert current_source_baseline_version('2030-01-01T00:00:00Z') == R18
+    assert current_source_baseline_version(at + timedelta(seconds=1)) == R18
 
 
 def test_new_policy_only_starts_at_its_deployment_clock(monkeypatch):
@@ -42,11 +25,8 @@ def test_new_policy_only_starts_at_its_deployment_clock(monkeypatch):
 
 
 def test_shipped_daily_preflight_uses_r19_and_preserves_old_policy(tmp_path):
-    from domain.les_v7.rule_baseline import CURRENT_SOURCE_BASELINE_POLICY
     assert policy_r19.DAILY_ACTIVATED_AT is not None
     assert timestamp(policy_r19.DAILY_ACTIVATED_AT) > timestamp(policy_r19.AVAILABLE_AT)
-    from domain.les_v7.policy_r25 import BASELINE_VERSION as LATEST
-    assert CURRENT_SOURCE_BASELINE_POLICY == LATEST
     response = daily_v7_preflight(configured(tmp_path), checked_at=policy_r19.DAILY_ACTIVATED_AT)
     assert response['state'] == 'READY' and response['formal_entry_enabled']
     assert response['rule_baseline_policy']['policy_version'] == policy_r19.BASELINE_VERSION

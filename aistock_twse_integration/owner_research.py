@@ -11,6 +11,7 @@ import argparse
 import datetime as dt
 import json
 import math
+import signal
 import sqlite3
 import sys
 from pathlib import Path
@@ -19,6 +20,7 @@ from typing import Any
 from .contract import CONTRACT_NAME as INTEGRATION_CONTRACT_NAME
 from .contract import CONTRACT_VERSION as INTEGRATION_CONTRACT_VERSION
 from .contract import PACKAGE_VERSION as INTEGRATION_PACKAGE_VERSION
+from .research_progress import progress
 
 MAX_INPUT_BYTES = 512 * 1024
 MAX_DATASET_BYTES = 64 * 1024 * 1024
@@ -276,6 +278,17 @@ def apply_owner_erem(frame: Any, positions: dict[str, dict[str, Any]], pd: Any) 
             frame.at[index, "EREM Exit Streak Count"] = exit_streak
             frame.at[index, "EREM 決策訊號"] = decision
             frame.at[index, "EREM 建議減倉比例"] = reduction
+        from domain.strategies.expected_return_exit_b import DAILY_EREM_MODEL_VERSION
+        if "EREM Model Version" in frame and frame.loc[active, "EREM Model Version"].eq(DAILY_EREM_MODEL_VERSION).all() and active:
+            from domain.strategies.erem_soft_reduction import SoftReductionFormalPolicy, apply_soft_reduction_policy
+            decisions = frame.loc[active, "EREM 決策訊號"]
+            filtered = apply_soft_reduction_policy(decisions,
+                entry_les=frame.loc[active, "EREM Entry LES"],
+                holding_days=frame.loc[active, "EREM Holding Days"],
+                entry_decision=frame.loc[active, "EREM Entry Decision"],
+                entry_grace=frame.loc[active, "EREM Grace Profile"].ne("NONE"),
+                policy=SoftReductionFormalPolicy())
+            frame.loc[active, "EREM 決策訊號"] = filtered["decision"]
 
 
 def persistence_evidence(payload: dict[str, Any], evidence_type: Any) -> tuple[Any, ...]:
@@ -519,6 +532,7 @@ def select_output_lines(
 
 
 def main() -> int:
+    progress("STARTING")
     args = parse_args()
     crawler_root = args.crawler_root.expanduser().resolve()
     dataset_path = args.dataset.expanduser().resolve()
@@ -550,7 +564,8 @@ def main() -> int:
     if cash is None or cash < 0:
         raise ValueError("ACCOUNT_CASH_INVALID")
 
-    frame = pd.read_csv(dataset_path, dtype={"證券代號": "string"})
+    frame = pd.read_csv(dataset_path, dtype={"證券代號": "string"}, float_precision="round_trip")
+    progress("READ_DATASET", len(frame.index), len(frame.index))
     if frame.empty or len(frame.index) > MAX_DATASET_ROWS:
         raise ValueError("DATASET_ROWS_INVALID")
     required = {
@@ -567,17 +582,6 @@ def main() -> int:
     apply_owner_erem(frame, positions, pd)
     data_date = str(frame["日期"].max())
     frame = frame[frame["日期"] == data_date].copy()
-    # The crawler's StrategyDecision CSV preserves its explicit
-    # TWD_SCALED_1000 contract. The PAE DataFrame compatibility boundary uses
-    # real TWD values, so normalize only the declared price fields here.
-    for price_column in (
-        "收盤", "ATR14", "Entry Candidate", "策略停損", "策略停利",
-        "EREM EMA20",
-    ):
-        if price_column in frame.columns:
-            frame[price_column] = pd.to_numeric(
-                frame[price_column], errors="coerce"
-            ) / 1000.0
     if frame["證券代號"].duplicated().any():
         # The legacy report can repeat an identical configured holding after
         # merging candidates and holdings. Collapse only byte-equivalent rows;
@@ -596,12 +600,23 @@ def main() -> int:
         "les": sorted(set(frame["LES Model Version"].dropna().astype(str))),
         "pae": sorted(set(frame["PAE Model Version"].dropna().astype(str))),
     }
-    if versions["les"] not in ([LES_V5_MODEL_VERSION], ["6.0.0"]) or versions["pae"] != [PAE_V2_MODEL_VERSION]:
+    if versions["les"] not in ([LES_V5_MODEL_VERSION], ["6.0.0"], ["7.0.0"]) or versions["pae"] != [PAE_V2_MODEL_VERSION]:
         raise ValueError("MODEL_VERSION_MISMATCH")
+
+    v7_evidence = None
+    securities = None
+    if versions["les"] == ["7.0.0"]:
+        from .les_v7_premarket import prepare_v7
+        frame, securities, v7_evidence = prepare_v7(frame, dataset_path, positions, cash)
+
+    # CSV prices are TWD x1000. Native v7 PAE validates those units first.
+    for price_column in ("收盤", "ATR14", "Entry Candidate", "策略停損", "策略停利", "EREM EMA20"):
+        if price_column in frame.columns:
+            frame[price_column] = pd.to_numeric(frame[price_column], errors="coerce") / 1000.0
 
     v6_reports = None
     execution_sessions = None
-    if payload.get("lesV6ReportsFile") or versions["les"] == ["6.0.0"]:
+    if versions["les"] != ["7.0.0"] and (payload.get("lesV6ReportsFile") or versions["les"] == ["6.0.0"]):
         from .les_v6_execution import is_supported_execution_symbol, load_reports, next_sessions
         from .les_v6_premarket import apply_reports
         if versions["les"] == ["6.0.0"]:
@@ -666,7 +681,7 @@ def main() -> int:
     )
     frame["Executable Shares"] = executable
 
-    securities = [
+    securities = securities if securities is not None else [
         security_v2(
             row,
             positions.get(text(row["證券代號"])),
@@ -690,6 +705,7 @@ def main() -> int:
             persistence=persistence_evidence(payload, PersistenceEvidenceV2),
     )
     engine = PortfolioAllocationEngineV2()
+    progress("ALLOCATE")
     decision = engine.allocate(request)
     output = decision.to_frame().set_index("Stock Code")
     source_by_code = {text(row["證券代號"]): row for _, row in frame.iterrows()}
@@ -698,6 +714,13 @@ def main() -> int:
         for line in lines:
             line["lowEntry"]["modelVersion"] = "6.0.0"
             line["lowEntry"]["v6Report"] = v6_reports.get(line["code"])
+    if v7_evidence is not None:
+        for line in lines:
+            source = source_by_code[line["code"]]
+            line["lowEntry"].update(modelVersion="7.0.0", v7Evidence=v7_evidence[line["code"]],
+                confirmedSwingLow=None,
+                qualityStatus=text(source.get("Quality Status"), "UNKNOWN"),
+                qualityScore=finite(source.get("Quality Score")))
     lines.sort(key=lambda item: (
         0 if item["role"] == "HOLDING" else 1,
         ACTION_PRIORITY.get(item["action"], 8),
@@ -713,6 +736,7 @@ def main() -> int:
         }
         for item in engine.persistence_observations(request)
     ][:32]
+    progress("HISTORY")
     history_sessions = load_history_sessions(history_path, str(args.market_type))
     result = {
         "schemaVersion": 1,
@@ -731,8 +755,8 @@ def main() -> int:
         "requiredHistorySessions": REQUIRED_HISTORY_SESSIONS,
         "historyComplete": history_sessions >= REQUIRED_HISTORY_SESSIONS,
         "models": {
-            "les": "6.0.0" if v6_reports is not None else LES_V5_MODEL_VERSION,
-            "erem": EREM_V3_MODEL_VERSION,
+            "les": "7.0.0" if v7_evidence is not None else "6.0.0" if v6_reports is not None else LES_V5_MODEL_VERSION,
+            "erem": text(frame["EREM Model Version"].iloc[0]) if "EREM Model Version" in frame else EREM_V3_MODEL_VERSION,
             "pae": PAE_V2_MODEL_VERSION,
         },
         "mode": decision.mode.value,
@@ -753,10 +777,16 @@ def main() -> int:
         result["executionSessions"] = execution_sessions
         result["executionCalendarSource"] = "TWSE_OFFICIAL"
     sys.stdout.write(json.dumps(result, ensure_ascii=False, allow_nan=False, separators=(",", ":")))
+    progress("COMPLETE", len(frame.index), len(frame.index))
     return 0
 
 
 def cli() -> int:
+    def terminate(signum, frame):
+        # Unwind read-only database handles and the private temporary copy.
+        # This never publishes partial research or mutates a paper account.
+        raise SystemExit(128 + signum)
+    signal.signal(signal.SIGTERM, terminate)
     try:
         return main()
     except Exception as error:  # Boundary: return only a safe reason, never input data.

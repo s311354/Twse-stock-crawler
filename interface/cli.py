@@ -584,7 +584,8 @@ def build_preflight_summary(
     from domain.strategies.erem_soft_reduction import SoftReductionFormalPolicy
     quality = None
     from application.les_v7_preflight import daily_v7_preflight
-    readiness = daily_v7_preflight(settings, checked_at=dt.datetime.now(dt.timezone.utc), market=request.market_source)
+    readiness = daily_v7_preflight(settings, checked_at=dt.datetime.now(dt.timezone.utc),
+        market=request.market_source, profile=request.stocktype)
     if settings.daily_entry_model == "v7":
         from domain.les_v7.quality_policy import default_quality_policy, is_source_evidence_policy, validate_quality_policy
         from domain.les_v7.rule_baseline import baseline_policy, current_source_baseline_version
@@ -707,7 +708,8 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 2 if summary["status"] == "CONFIG_NOT_READY" else 0
     from application.les_v7_preflight import daily_v7_preflight
-    readiness = daily_v7_preflight(settings, checked_at=dt.datetime.now(dt.timezone.utc), market=request.market_source)
+    readiness = daily_v7_preflight(settings, checked_at=dt.datetime.now(dt.timezone.utc),
+        market=request.market_source, profile=request.stocktype)
     if readiness["state"] == "BLOCKED":
         parser.error("LES_V7_CONFIGURATION_NOT_READY: " + "; ".join(readiness["reason_codes"]))
     try:

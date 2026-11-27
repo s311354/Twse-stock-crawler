@@ -886,7 +886,7 @@ class MopsFundamentalService:
             proofs = reader(symbol, cutoff.isoformat(), periods=((latest.year, latest.quarter),), uow=uow)
         return {sha: dict(proof, market=market) for sha, proof in proofs.items()}
 
-    def load_v7_financial_sources(self, symbol, *, as_of, records, market="TWSE", source_repair=False, audit_repair_r7=False):
+    def load_v7_financial_sources(self, symbol, *, as_of, records, market="TWSE", source_repair=False, audit_repair_r7=False, cash_diagnostic_r28=False):
         """Map nine recent quarters plus five visible annual original periods.
 
         This port never refreshes, changes publication time or activates a
@@ -912,9 +912,10 @@ class MopsFundamentalService:
                         dict.fromkeys((*quarterly_periods, *annual_periods)))
         with self.repository.unit_of_work() as uow:
             values = reader(symbol, cutoff.isoformat(), periods=periods, uow=uow,
-                **({"source_repair": True, "market": market} if source_repair else {}),
-                **({"audit_repair_r7": True, **({"market": market} if not source_repair else {})}
-                   if audit_repair_r7 else {}))
+                **({"cash_diagnostic_r28": True} if cash_diagnostic_r28 else {}),
+                **({"market": market} if source_repair or audit_repair_r7 or cash_diagnostic_r28 else {}),
+                **({"source_repair": True} if source_repair else {}),
+                **({"audit_repair_r7": True} if audit_repair_r7 else {}))
         selected_hashes = {row.get("content_sha256") for row in eligible}
         result = {group: {sha: dict(proof, market=market) for sha, proof in nodes.items()
                         if sha in selected_hashes}

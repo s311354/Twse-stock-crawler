@@ -13,7 +13,7 @@ from domain.les_v7.strategy_policy import StrategyPolicy
 from domain.les_v7.quality_policy import validate_quality_policy, is_source_evidence_policy
 
 
-def daily_v7_preflight(settings, *, checked_at, market="TWSE"):
+def daily_v7_preflight(settings, *, checked_at, market="TWSE", profile=None):
     """Validate supplied model/policy without loading market or filing graphs."""
     if settings.daily_entry_model != "v7":
         return dict(state="NOT_APPLICABLE", mode="LEGACY", reason_codes=[])
@@ -30,8 +30,8 @@ def daily_v7_preflight(settings, *, checked_at, market="TWSE"):
             if (settings.les_v7_bundle_json or settings.les_v7_strategy_policy_json or diagnostics
                     or getattr(settings, "les_v7_research_metadata_json", None)):
                 raise ValueError("V7_RULE_BASELINE_CANNOT_MIX_MODEL_OR_CUSTOM_POLICY")
-            from domain.les_v7.rule_baseline import baseline_policy, current_source_baseline_version
-            policy = baseline_policy(market, **({"version": current_source_baseline_version(at)}
+            from domain.les_v7.rule_baseline import baseline_policy, daily_source_baseline_version
+            policy = baseline_policy(market, **({"version": daily_source_baseline_version(at, market=market, profile=profile)}
                 if getattr(settings, "les_v7_source_repair", False) else {}))
             if timestamp(policy["available_at"]) > at:
                 raise ValueError("V7_RULE_BASELINE_NOT_AVAILABLE_AT_CUTOFF")

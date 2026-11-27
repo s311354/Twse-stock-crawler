@@ -49,6 +49,7 @@ def policy(reference_policy, *, available_at):
 
 def _as_previous_policy(reference_policy):
     result = deepcopy(dict(reference_policy))
+    result.pop("pullback_entry_r26", None)
     result.update(version=previous.PLAN_VERSION, support_rule="SOURCE_BOUND_SUPPORT_RESISTANCE_LIMIT_R18",
         conditional_entry="NEXT_OFFICIAL_SESSION_OPEN_IN_FIXED_LIMIT_BAND_R18")
     result["structural_rules"].pop("r19", None)
@@ -56,6 +57,12 @@ def _as_previous_policy(reference_policy):
 
 
 def require_policy(reference_policy, cutoff=None):
+    if "pullback_entry_r26" in reference_policy:
+        from domain.les_v7.policy_r26 import entry_policy, AVAILABLE_AT as r26_available
+        if (reference_policy["pullback_entry_r26"] != entry_policy()
+                or timestamp(reference_policy["available_at"]) < timestamp(r26_available)
+                or cutoff is not None and timestamp(cutoff) < timestamp(r26_available)):
+            raise ValueError("R26_PULLBACK_REFERENCE_POLICY_MISMATCH_OR_BEFORE_RELEASE")
     previous.previous._selection_policy(None, cutoff, reference_policy=reference_policy)
     if (reference_policy.get("version") != PLAN_VERSION
             or reference_policy.get("support_rule") != "R18_FIXED_STRUCTURES_RISK_BOUNDED_ENTRY_R19"
@@ -98,8 +105,20 @@ def evaluate_entry(plan, observed_entry, reference_policy, *, starter=False):
         return dict(state="UNKNOWN", reasons=["REFERENCE_PLAN_MISSING"])
     if not isinstance(plan, R19ReferencePlan):
         raise ValueError("R19_SOURCE_BOUND_PLAN_REQUIRED")
-    return previous.evaluate_entry(_as_previous_plan(plan), observed_entry,
+    result = previous.evaluate_entry(_as_previous_plan(plan), observed_entry,
         _as_previous_policy(reference_policy), starter=starter)
+    revised = reference_policy.get("pullback_entry_r26")
+    if revised is not None and starter and "costs" in result:
+        # Reprice the same fixed stop/target and exact native costs. Only the
+        # tactical RR floor changes; missing/invalid prices never gain PASS.
+        minimum = revised["tactical_minimum_net_rr"]
+        maximum = revised["tactical_maximum_stop_atr"]
+        reasons = []
+        if result["stop_atr"] > maximum:reasons.append("FIXED_STRUCTURE_STOP_ATR_EXCEEDED")
+        if result["net_rr"] < minimum:reasons.append("FIXED_RESISTANCE_NET_RR_BELOW_MINIMUM")
+        return dict(result,state="FAIL" if reasons else "PASS",reasons=reasons,
+            minimum_net_rr=minimum,maximum_stop_atr=maximum,execution_policy=revised["version"])
+    return result
 
 
 def validate_band(plan, reference_policy, *, starter=False):
@@ -132,6 +151,10 @@ def _extend(plan, reference_policy):
         return plan, audit
     ceiling = _round_price(max(Decimal(str(plan.band[1])),
         Decimal(str(plan.signal_close)) + Decimal(str(plan.atr))), "down")
+    revised = reference_policy.get("pullback_entry_r26")
+    if revised is not None:
+        ceiling = _round_price(max(ceiling, Decimal(str(plan.band[1]))
+            + Decimal(str(revised["upper_extension_atr"]))*Decimal(str(plan.atr))), "down")
     audit["planned_upper"] = float(ceiling)
     price = Decimal(str(plan.band[1]))
     passed = price
@@ -145,7 +168,20 @@ def _extend(plan, reference_policy):
             audit["first_nonpass"] = dict(entry=float(price), check=result)
             break
         passed = price
-    band = (plan.band[0], float(passed))
+    lower = plan.band[0]
+    revised_audit = None
+    if revised is not None:
+        # Only structural-limit routes permit a lower bound independent of
+        # the signal close. Never relabel a close-basis plan or move its stop.
+        if plan.entry_basis == A_ENTRY_BASIS:
+            lower = float(_round_price(max(
+                Decimal(str(lower))-Decimal(str(revised["lower_extension_atr"]))*Decimal(str(plan.atr)),
+                Decimal(str(plan.stop))+Decimal(str(revised["minimum_stop_buffer_atr"]))*Decimal(str(plan.atr))), "up"))
+            lower = min(lower, plan.band[0])
+        revised_audit = dict(policy=revised, original_band=list(plan.band),
+            lower=float(lower), upper=float(passed), stop=plan.stop,target=plan.target,
+            lower_scope=plan.entry_basis, future_prices_used=False)
+    band = (lower, float(passed))
     entry = band[1] if plan.entry_basis == A_ENTRY_BASIS else plan.entry
     costs = estimate_reference_costs(entry, plan.stop, plan.target, plan.reference_shares,
         reference_policy["cost_path_policy"])
@@ -154,6 +190,7 @@ def _extend(plan, reference_policy):
             original_structure_id=plan.structure_id, extension_policy=identity(structural_policy()), band=band)))
     audit.update(state="PASS", executable_band=list(band), extended=band != plan.band,
         clipping_reason="FIRST_NONPASS_LEGAL_TICK" if audit["first_nonpass"] else "SIGNAL_CLOSE_PLUS_ONE_ATR_LIMIT")
+    if revised_audit is not None:audit["pullback_r26"] = revised_audit
     return updated, audit
 
 

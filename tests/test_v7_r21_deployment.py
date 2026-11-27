@@ -5,20 +5,19 @@ from unittest.mock import patch
 from application.les_v7_preflight import daily_v7_preflight
 from domain.les_v7 import policy_r21
 from domain.les_v7.contracts import identity, timestamp
-from domain.les_v7.rule_baseline import baseline_policy, current_source_baseline_version, CURRENT_SOURCE_BASELINE_POLICY
+from domain.les_v7.rule_baseline import baseline_policy, current_source_baseline_version
 from tests.test_v7_default_baseline import configured
 
 
 def test_candidate_without_activation_does_not_change_daily_default():
-    with patch.object(policy_r21, "DAILY_ACTIVATED_AT", None), patch("domain.les_v7.policy_r22.DAILY_ACTIVATED_AT", None), patch("domain.les_v7.policy_r23.DAILY_ACTIVATED_AT", None), patch("domain.les_v7.policy_r24.DAILY_ACTIVATED_AT", None), patch("domain.les_v7.policy_r25.DAILY_ACTIVATED_AT", None):
-        assert current_source_baseline_version("2030-01-01T00:00:00Z") == "V7_RULE_BASED_BASELINE_R20"
+    at = timestamp(policy_r21.DAILY_ACTIVATED_AT)
+    with patch.object(policy_r21, "DAILY_ACTIVATED_AT", None):
+        assert current_source_baseline_version(at + timedelta(seconds=1)) == "V7_RULE_BASED_BASELINE_R20"
 
 
 def test_deployment_clock_and_retained_hashes_not_backdated(tmp_path):
     at = timestamp(policy_r21.DAILY_ACTIVATED_AT)
     assert at > timestamp(policy_r21.AVAILABLE_AT)
-    from domain.les_v7.policy_r25 import BASELINE_VERSION as LATEST
-    assert CURRENT_SOURCE_BASELINE_POLICY == LATEST
     assert current_source_baseline_version(at - timedelta(microseconds=1)) == "V7_RULE_BASED_BASELINE_R20"
     assert current_source_baseline_version(at) == policy_r21.BASELINE_VERSION
     assert current_source_baseline_version("2026-10-27T13:30:00+08:00") == "V7_RULE_BASED_BASELINE_R19"

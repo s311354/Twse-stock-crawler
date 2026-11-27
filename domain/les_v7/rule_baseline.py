@@ -94,7 +94,15 @@ from domain.les_v7.policy_r24 import (BASELINE_VERSION as AUDIT_SOURCE_BASELINE_
     DECISION_VERSION as AUDIT_SOURCE_DECISION_POLICY, AVAILABLE_AT as AUDIT_SOURCE_AVAILABLE_AT)
 from domain.les_v7.policy_r25 import (BASELINE_VERSION as TURNOVER_BASELINE_POLICY,
     DECISION_VERSION as TURNOVER_DECISION_POLICY, AVAILABLE_AT as TURNOVER_AVAILABLE_AT)
-RISK_BOUNDED_POLICIES = frozenset({RISK_BOUNDED_BASELINE_POLICY, STABILIZATION_BASELINE_POLICY,
+from domain.les_v7.policy_r26 import (BASELINE_VERSION as PULLBACK_BASELINE_POLICY,
+    DECISION_VERSION as PULLBACK_DECISION_POLICY, AVAILABLE_AT as PULLBACK_AVAILABLE_AT)
+from domain.les_v7.policy_r27 import (BASELINE_VERSION as REVIEW_BASELINE_POLICY,
+    DECISION_VERSION as REVIEW_DECISION_POLICY, AVAILABLE_AT as REVIEW_AVAILABLE_AT)
+from domain.les_v7.rule_score_r28 import BASELINE_VERSION as RECLAIM_BASELINE_POLICY
+from domain.les_v7.policy_r29 import BASELINE_VERSION as RETEST_BASELINE_POLICY
+from domain.les_v7.policy_r30 import BASELINE_VERSION as RSI_BASELINE_POLICY
+from domain.les_v7.policy_r31 import BASELINE_VERSION as TAPER_BASELINE_POLICY
+RISK_BOUNDED_POLICIES = frozenset({TAPER_BASELINE_POLICY, RSI_BASELINE_POLICY, RETEST_BASELINE_POLICY, RECLAIM_BASELINE_POLICY, REVIEW_BASELINE_POLICY, PULLBACK_BASELINE_POLICY, RISK_BOUNDED_BASELINE_POLICY, STABILIZATION_BASELINE_POLICY,
     OBSERVATION_BASELINE_POLICY, PROGRESSIVE_BASELINE_POLICY, SCOPED_SOURCE_BASELINE_POLICY,
     AUDIT_SOURCE_BASELINE_POLICY, TURNOVER_BASELINE_POLICY})
 LIMIT_POLICIES = frozenset({LIMIT_BASELINE_POLICY, *RISK_BOUNDED_POLICIES})
@@ -104,7 +112,7 @@ CLOSE_POLICIES = frozenset({CLOSE_BASELINE_POLICY, RELAXED_BASELINE_POLICY, ADAP
 INDUSTRY_POLICIES = frozenset({INDUSTRY_BASELINE_POLICY, *CLOSE_POLICIES})
 RECOVERY_POLICIES = frozenset({RECOVERY_BASELINE_POLICY, *INDUSTRY_POLICIES})
 GRADED_POLICIES = frozenset({GRADED_BASELINE_POLICY, *RECOVERY_POLICIES})
-CURRENT_SOURCE_BASELINE_POLICY = TURNOVER_BASELINE_POLICY
+CURRENT_SOURCE_BASELINE_POLICY = RECLAIM_BASELINE_POLICY
 SOURCE_POLICIES = frozenset({SOURCE_BASELINE_POLICY, SIGNED_BASELINE_POLICY, PENALTY_BASELINE_POLICY, *GRADED_POLICIES})
 BOUND_SCORE_POLICIES = frozenset({R4_BASELINE_POLICY, BASELINE_POLICY, *SOURCE_POLICIES})
 CONFIG = relaxed_hybrid_config()
@@ -112,6 +120,12 @@ CONFIG = relaxed_hybrid_config()
 
 def current_source_baseline_version(cutoff):
     """Select the deployment vintage; never borrow a future scoring policy."""
+    from domain.les_v7.rule_score_r28 import DAILY_ACTIVATED_AT as R28_ACTIVATED_AT
+    if R28_ACTIVATED_AT is not None and timestamp(cutoff) >= timestamp(R28_ACTIVATED_AT):
+        return RECLAIM_BASELINE_POLICY
+    from domain.les_v7.policy_r26 import DAILY_ACTIVATED_AT as R26_ACTIVATED_AT
+    if R26_ACTIVATED_AT is not None and timestamp(cutoff) >= timestamp(R26_ACTIVATED_AT):
+        return PULLBACK_BASELINE_POLICY
     from domain.les_v7.policy_r25 import DAILY_ACTIVATED_AT as R25_ACTIVATED_AT
     if R25_ACTIVATED_AT is not None and timestamp(cutoff) >= timestamp(R25_ACTIVATED_AT):
         return TURNOVER_BASELINE_POLICY
@@ -149,8 +163,85 @@ def current_source_baseline_version(cutoff):
     return SIGNED_BASELINE_POLICY if timestamp(cutoff) >= timestamp(SIGNED_AVAILABLE_AT) else SOURCE_BASELINE_POLICY
 
 
+def daily_source_baseline_version(cutoff, *, market, profile):
+    from domain.les_v7.policy_r29 import DAILY_ACTIVATED_AT
+    prior = current_source_baseline_version(cutoff)
+    if (prior == RECLAIM_BASELINE_POLICY and market == "TWSE" and str(profile).upper() == "ELEC"
+            and DAILY_ACTIVATED_AT is not None and timestamp(cutoff) >= timestamp(DAILY_ACTIVATED_AT)):
+        from domain.les_v7.policy_r30 import DAILY_ACTIVATED_AT as r30_activation
+        if r30_activation is not None and timestamp(cutoff) >= timestamp(r30_activation):
+            from domain.les_v7.policy_r31 import DAILY_ACTIVATED_AT as activated
+            if activated is not None and timestamp(cutoff) >= timestamp(activated):
+                return TAPER_BASELINE_POLICY
+            return RSI_BASELINE_POLICY
+        return RETEST_BASELINE_POLICY
+    return prior
+
+
 def baseline_policy(market="TWSE", *, version=BASELINE_POLICY) -> dict:
     if market not in {"TWSE", "TPEX"}: raise ValueError("BASELINE_MARKET_REQUIRED")
+    if version == TAPER_BASELINE_POLICY:
+        from domain.les_v7.policy_r31 import AVAILABLE_AT as r31_at, starter_policy
+        result = baseline_policy(market, version=RSI_BASELINE_POLICY)
+        result.update(predecessor_policy_id=identity(result), policy_version=version, available_at=r31_at,
+            mapping_version="V7_VERIFIED_STOP_TAPER_R31",
+            score_adjustment_policy=dict(result["score_adjustment_policy"], version="V7_WARNINGS_R31",
+                                         verified_tactical_policy=starter_policy()))
+        return result
+    if version == RSI_BASELINE_POLICY:
+        from domain.les_v7.policy_r30 import AVAILABLE_AT as r30_at, starter_policy
+        from domain.les_v7.rule_score_r30 import score_policy
+        if market != "TWSE":
+            raise ValueError("R30_TWSE_ELEC_ONLY")
+        result = baseline_policy(market, version=RETEST_BASELINE_POLICY)
+        result.update(predecessor_policy_id=identity(result), policy_version=version, available_at=r30_at,
+            mapping_version="V7_OBSERVED_RSI_VERIFIED_STARTER_R30", score_policy=score_policy(),
+            score_adjustment_policy=dict(result["score_adjustment_policy"], version="V7_WARNINGS_R30",
+                                         verified_tactical_policy=starter_policy()))
+        return result
+    if version == RETEST_BASELINE_POLICY:
+        from domain.les_v7.policy_r29 import AVAILABLE_AT as r29_at, starter_policy
+        from domain.les_v7.rule_score_r29 import score_policy
+        if market != "TWSE":
+            raise ValueError("R29_TWSE_ELEC_ONLY")
+        result = baseline_policy(market, version=RECLAIM_BASELINE_POLICY)
+        predecessor = identity(result)
+        result.update(policy_version=version, available_at=r29_at, predecessor_policy_id=predecessor,
+            daily_profile="ELEC", mapping_version="V7_VERIFIED_RETEST_AND_STARTER_SIZE_R29",
+            score_policy=score_policy(), score_adjustment_policy=dict(result["score_adjustment_policy"],
+                version="V7_WARNINGS_R29", verified_tactical_policy=starter_policy(),
+                formula="R28_UNLESS_VERIFIED_TACTICAL_THEN_TRANSFER_NAMED_WARNINGS_TO_SIZE"))
+        return result
+    if version == RECLAIM_BASELINE_POLICY:
+        from domain.les_v7.rule_score_r28 import AVAILABLE_AT as r28_at, score_policy
+        result = baseline_policy(market, version=REVIEW_BASELINE_POLICY)
+        predecessor = identity(result)
+        result.update(policy_version=version, available_at=r28_at, predecessor_policy_id=predecessor,
+            mapping_version="V7_RECLAIM_AND_PROPORTIONAL_WARNINGS_R28", score_policy=score_policy(),
+            score_adjustment_policy=dict(result["score_adjustment_policy"], version="V7_WARNINGS_R28",
+                formula="RAW_MINUS_EACH_WARNING_TIMES_MIN_ONE_RAW_OVER_SMALL_THRESHOLD",
+                hard_gates_compensable=False))
+        return result
+    if version == REVIEW_BASELINE_POLICY:
+        from domain.les_v7.policy_r27 import review_policy
+        from domain.les_v7.rule_score_r27 import score_policy
+        result = baseline_policy(market, version=PULLBACK_BASELINE_POLICY)
+        predecessor = identity(result)
+        result.update(policy_version=version, available_at=REVIEW_AVAILABLE_AT,
+            predecessor_policy_id=predecessor, mapping_version="V7_SCOPED_EVIDENCE_R27",
+            score_policy=score_policy(), evidence_review_policy=review_policy())
+        return result
+    if version == PULLBACK_BASELINE_POLICY:
+        from domain.les_v7.policy_r26 import entry_policy, starter_policy
+        result = baseline_policy(market, version=TURNOVER_BASELINE_POLICY)
+        predecessor = identity(result)
+        reference = dict(result["reference_policy"], available_at=PULLBACK_AVAILABLE_AT,
+            pullback_entry_r26=entry_policy())
+        result.update(policy_version=version, available_at=PULLBACK_AVAILABLE_AT,
+            mapping_version="NATIVE_BOUNDED_PULLBACK_AND_OPEN_SLOT_R26",
+            predecessor_policy_id=predecessor, reference_policy=reference,
+            native_open_slot_policy=starter_policy())
+        return result
     if version == TURNOVER_BASELINE_POLICY:
         from domain.les_v7.policy_r25 import technical_policy
         from domain.les_v7.rule_score_r25 import score_policy
@@ -410,6 +501,12 @@ def baseline_decision_policy(policy):
     if version == PROGRESSIVE_BASELINE_POLICY: return PROGRESSIVE_DECISION_POLICY
     if version == SCOPED_SOURCE_BASELINE_POLICY: return SCOPED_SOURCE_DECISION_POLICY
     if version == AUDIT_SOURCE_BASELINE_POLICY: return AUDIT_SOURCE_DECISION_POLICY
+    if version == PULLBACK_BASELINE_POLICY: return PULLBACK_DECISION_POLICY
+    if version == REVIEW_BASELINE_POLICY: return REVIEW_DECISION_POLICY
+    if version == RECLAIM_BASELINE_POLICY: return "RULE_BASED_RECOVERY_EVIDENCE_R28"
+    if version == RETEST_BASELINE_POLICY: return "RULE_BASED_VERIFIED_RETEST_STARTER_R29"
+    if version == TAPER_BASELINE_POLICY: return "RULE_BASED_VERIFIED_STOP_TAPER_R31"
+    if version == RSI_BASELINE_POLICY: return "RULE_BASED_OBSERVED_RSI_VERIFIED_STARTER_R30"
     if version == TURNOVER_BASELINE_POLICY: return TURNOVER_DECISION_POLICY
     raise ValueError("V7_BASELINE_POLICY_VERSION_UNKNOWN")
 
@@ -608,8 +705,16 @@ def score_baseline(prepared, *, plan, quality, gates, native_features, risks, st
             from domain.les_v7.rule_score_r21 import score_factors_r21 as score_factors_r4
         if prepared["policy"]["policy_version"] in {PROGRESSIVE_BASELINE_POLICY, SCOPED_SOURCE_BASELINE_POLICY, AUDIT_SOURCE_BASELINE_POLICY}:
             from domain.les_v7.rule_score_r22 import score_factors_r22 as score_factors_r4
-        if prepared["policy"]["policy_version"] == TURNOVER_BASELINE_POLICY:
+        if prepared["policy"]["policy_version"] in {TURNOVER_BASELINE_POLICY, PULLBACK_BASELINE_POLICY}:
             from domain.les_v7.rule_score_r25 import score_factors_r25 as score_factors_r4
+        if prepared["policy"]["policy_version"] == REVIEW_BASELINE_POLICY:
+            from domain.les_v7.rule_score_r27 import score_factors_r27 as score_factors_r4
+        if prepared["policy"]["policy_version"] == RECLAIM_BASELINE_POLICY:
+            from domain.les_v7.rule_score_r28 import score_factors_r28 as score_factors_r4
+        if prepared["policy"]["policy_version"] == RETEST_BASELINE_POLICY:
+            from domain.les_v7.rule_score_r29 import score_factors_r29 as score_factors_r4
+        if prepared["policy"]["policy_version"] in {RSI_BASELINE_POLICY, TAPER_BASELINE_POLICY}:
+            from domain.les_v7.rule_score_r30 import score_factors_r30 as score_factors_r4
         scored = score_factors_r4(features, selection, plan, native_features, config=CONFIG,
                                  policy=prepared["policy"], legacy_resilience=legacy_resilience)
     else:

@@ -421,7 +421,7 @@ class MopsQueryRepository:
         """
         return self.load_v7_financial_sources(symbol, as_of, periods=periods, uow=uow)["financial_audits"]
 
-    def load_v7_financial_sources(self, symbol, as_of, *, periods, uow=None, source_repair=False, market="TWSE", audit_repair_r7=False):
+    def load_v7_financial_sources(self, symbol, as_of, *, periods, uow=None, source_repair=False, market="TWSE", audit_repair_r7=False, cash_diagnostic_r28=False):
         """Bounded R2 source proofs plus annual EPS; no network or snapshot writes."""
         from infrastructure.fundamentals.financial_companions import verified_source_companions
         from domain.les_v7.valuation_earnings import valuation_earnings
@@ -429,13 +429,14 @@ class MopsQueryRepository:
         selected = set(periods)
         rows = self.load_filings_many([symbol], as_of=as_of, uow=uow).get(symbol, [])
         proofs, supplements, earnings, repaired, signed, r7_audits = {}, {}, {}, {}, {}, {}
+        cash_sources = {}
         if self._raw_root is None:
             return dict(financial_audits=proofs, financial_supplements=supplements,
                         **({"financial_audits_r7": r7_audits} if audit_repair_r7 else {}))
         for filing in rows:
             if (filing.fiscal_year, filing.quarter) not in selected:
                 continue
-            if (source_repair or audit_repair_r7) and pd.Timestamp(filing.available_at) > pd.Timestamp(as_of):
+            if (source_repair or audit_repair_r7 or cash_diagnostic_r28) and pd.Timestamp(filing.available_at) > pd.Timestamp(as_of):
                 # The header index is second-granularity; the new source port
                 # must not expose a later subsecond observation at this cutoff.
                 continue
@@ -461,6 +462,11 @@ class MopsQueryRepository:
                 content_sha256=filing.content_sha256, source_url=filing.source_url,
                 period_end=filing.period_end, statement_scope=filing.statement_scope,
                 audit_status=filing.audit_status, taxonomy_schema_refs=refs)
+            if cash_diagnostic_r28 and (filing.fiscal_year, filing.quarter) == max(selected):
+                from domain.les_v7.individual_cash_r28 import cash_source
+                cash = cash_source(source, symbol=symbol, market=market)
+                if cash is not None:
+                    cash_sources[filing.content_sha256] = cash
             companion = verified_source_companions(source, symbol=symbol)
             proofs[filing.content_sha256] = companion["financial_audit"]
             supplements[filing.content_sha256] = companion["financial_supplement"]
@@ -510,6 +516,8 @@ class MopsQueryRepository:
                 result["signed_financial_audits"] = signed
         if audit_repair_r7:
             result["financial_audits_r7"] = r7_audits
+        if cash_diagnostic_r28:
+            result["financial_cash_sources_r28"] = cash_sources
         return result
 
     def load_filed_financials(

@@ -73,14 +73,15 @@ def score_text(score, *, legacy_caps=False, show_arithmetic=False):
     return detail + f'<br>{label} {number(score["effective_cap"])} → Final {number(score["final_score"])}'
 
 
-def valuation_note(valuation):
+def valuation_note(valuation, *, nominal=False):
     """A price-band PASS never relabels a native bear-warning FAIL."""
+    points_label = "名目扣分" if nominal else "扣分"
     if valuation.get("bear_warning"):
         label = "價格條件通過" if valuation["band"] == "PASS" else f'價格 {text(valuation["band"] or valuation["state"])}'
-        return (f'{label} · 扣分 {number(valuation["points"])}<br>'
+        return (f'{label} · {points_label} {number(valuation["points"])}<br>'
             f'情境警示：僅 BUY_SMALL · 部位倍率 ×{float(valuation["multiplier"]):g}')
     # Preserve the retained R9--R12 presentation byte-for-byte.
-    return (f'估值 {text(valuation["band"] or valuation["state"])} · 扣分 {number(valuation["points"])}'
+    return (f'估值 {text(valuation["band"] or valuation["state"])} · {points_label} {number(valuation["points"])}'
         f'<br>部位倍率 ×{number(valuation["multiplier"])}')
 
 
@@ -119,6 +120,13 @@ def _decision_label(fr2_modes):
     return "v7 原始決策"
 
 
+def _thresholds_label(buy, small, verified_small=None, *, prefix=""):
+    if verified_small is None:
+        return f'BUY {prefix}{buy:g}／BUY_SMALL {prefix}{small:g}'
+    return (f'BUY {prefix}{buy:g}／BUY_SMALL {prefix}{verified_small:g}（僅已核實小倉）'
+            f'；其餘小倉門檻 {prefix}{small:g}')
+
+
 def architecture_comparison(*, modes, models, policies, components):
     """Explain paths from validated report metadata, not command/file names.
 
@@ -136,8 +144,8 @@ def architecture_comparison(*, modes, models, policies, components):
         if fr2 else "原 bundle 進場政策 · BUY ≥80／BUY_SMALL ≥72；不套用每日規則門檻")
     daily_policy = "截止當時部署的規則政策；不套用模型預測／校準"
     if len(policies) == 1:
-        version, buy, small = next(iter(policies))
-        daily_policy = f'{text(version)} · BUY ≥{float(buy):g}／BUY_SMALL ≥{float(small):g}'
+        version, *thresholds = next(iter(policies))
+        daily_policy = f'{text(version)} · {_thresholds_label(*thresholds, prefix="≥")}'
     elif len(policies) > 1:
         daily_policy = "混合規則版本；各檔保留原有政策與門檻"
     rows = [
@@ -238,15 +246,26 @@ class LowEntryV7Renderer(HtmlRenderer):
             if admission:
                 aq, av = admission["quality"], admission["valuation"]
                 quality_text += f'<br>品質級別 {text(aq["tier"])}'
-                location_note = valuation_note(av)
+                routes = d.get("r19_route_evaluation") or {}
+                show_nominal = "nominal_penalties" in routes
+                if show_nominal:
+                    av = routes[routes["selected_route"].lower()]["admission"]
+                location_note = valuation_note(av, nominal=show_nominal)
+                sizing = routes.get("r31_starter", routes.get("r30_starter", routes.get("r29_starter", {})))
+                if sizing.get("eligible_before_score") and sizing["warnings_to_size"]:
+                    location_note += (f'<br>警訊改限倉，不重複扣分 · 小倉總上限 '
+                                      f'{100 * sizing["total_cap"]:.3f}%（配置前）')
             else: location_note = None
             baseline = d.get("rule_baseline") is not None
             if baseline:
                 policy = d["rule_baseline"]["policy"]
                 versions.add(policy["policy_version"])
                 thresholds = policy.get("unified_technical_policy", {})
-                policies.add((policy["policy_version"], thresholds.get("buy_minimum", 72.),
-                              thresholds.get("small_minimum", 62.)))
+                entry = (policy["policy_version"], thresholds.get("buy_minimum", 72.),
+                         thresholds.get("small_minimum", 62.))
+                if entry[0] in {"V7_RULE_BASED_BASELINE_R30", "V7_RULE_BASED_BASELINE_R31"}:
+                    entry += (policy["score_adjustment_policy"]["verified_tactical_policy"]["starter_minimum"],)
+                policies.add(entry)
             row_versions.append(policy["policy_version"] if baseline else None)
             if e["model"].get("bundle_sha256"):
                 models.add(e["model"]["bundle_sha256"])
@@ -266,7 +285,9 @@ class LowEntryV7Renderer(HtmlRenderer):
                 text(e["strategy"]["strategy_decision"]),
                 f'{text(context_label(r))}<br>' + score_text(s, legacy_caps=baseline,
                     show_arithmetic=(d.get("rule_baseline") or {}).get("policy", {}).get("policy_version") in {
-                        "V7_RULE_BASED_BASELINE_R21", "V7_RULE_BASED_BASELINE_R22", "V7_RULE_BASED_BASELINE_R23", "V7_RULE_BASED_BASELINE_R24", "V7_RULE_BASED_BASELINE_R25"}),
+                        "V7_RULE_BASED_BASELINE_R21", "V7_RULE_BASED_BASELINE_R22", "V7_RULE_BASED_BASELINE_R23",
+                        "V7_RULE_BASED_BASELINE_R24", "V7_RULE_BASED_BASELINE_R25",
+                        "V7_RULE_BASED_BASELINE_R26", "V7_RULE_BASED_BASELINE_R27", "V7_RULE_BASED_BASELINE_R28", "V7_RULE_BASED_BASELINE_R29", "V7_RULE_BASED_BASELINE_R30", "V7_RULE_BASED_BASELINE_R31"}),
                 quality_text,
                 location_text,
                 gates, f'{number(item.value("EREM 分數"))}<br>{text(item.value("EREM 決策訊號"))}',
@@ -282,12 +303,20 @@ class LowEntryV7Renderer(HtmlRenderer):
                     for row, version in zip(rows, row_versions):
                         row[0] += ('<br><span data-rule-policy="' + text(version) + '" style="font-size:12px">'
                             + text(version.rsplit("_", 1)[-1]) + '</span>')
-                    declared = '<br>'.join(f'{text(v.rsplit("_", 1)[-1])} · BUY {buy:g}／BUY_SMALL {small:g}'
-                        for v, buy, small in sorted(policies))
+                    declared = '<br>'.join(f'{text(v.rsplit("_", 1)[-1])} · {_thresholds_label(*thresholds)}'
+                        for v, *thresholds in sorted(policies))
                     mode_header = (f'<div data-report-mode="{mode}" style="font-size:14px;line-height:1.7">'
                         '<strong>V7 模型</strong></div>'
                         '<div data-entry-policy="MIXED" style="font-size:12px;line-height:1.6;margin-top:4px">'
                         '混合規則版本 · 各檔保留原政策與門檻<br>' + declared + '</div>')
+                elif len(policies) == 1 and next(iter(versions)) in {
+                        "V7_RULE_BASED_BASELINE_R26", "V7_RULE_BASED_BASELINE_R27", "V7_RULE_BASED_BASELINE_R28", "V7_RULE_BASED_BASELINE_R29", "V7_RULE_BASED_BASELINE_R30", "V7_RULE_BASED_BASELINE_R31"}:
+                    version, *thresholds = next(iter(policies))
+                    label = text(version.rsplit("_", 1)[-1])
+                    mode_header = (f'<div data-report-mode="{mode}" style="font-size:14px;line-height:1.7">'
+                        '<strong>V7 模型</strong></div>'
+                        f'<div data-entry-policy="{label}" style="font-size:12px;line-height:1.6;margin-top:4px">'
+                        f'{label} · {_thresholds_label(*thresholds)} · 固定六因子配分 · 條件未達不得成交</div>')
                 elif versions == {"V7_RULE_BASED_BASELINE_R25"}:
                     mode_header = (f'<div data-report-mode="{mode}" style="font-size:14px;line-height:1.7">'
                         '<strong>V7 模型</strong></div>'

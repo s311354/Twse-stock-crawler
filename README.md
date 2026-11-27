@@ -133,9 +133,10 @@ stockdataanalysis.sh -> main.py -> interface.cli -> infrastructure.bootstrap
      -> evidence-backed CSV/JSON + HTML -> optional notification
 ```
 
-The retained v6 Hybrid uses decision policy **4**: context is selected before
-scoring, six factor budgets are **30/10/20/25/5/10**, and unrounded Final maps
-to **BUY >=72** or **BUY_SMALL >=62**. Quality and non-compensable safety checks
+Only the explicit **v6 Hybrid compatibility** path uses decision policy **4**:
+context is selected before scoring, the six factor budgets are **30/10/20/25/5/10**,
+and the unrounded Final thresholds are **BUY ≥ 72 / BUY_SMALL ≥ 62**.
+These are not the daily v7 ELEC thresholds. Quality and non-compensable safety checks
 remain separate from technical points. Policy 3 (**75/65**) is explicitly
 retained as `low_entry_score_v6_hybrid_legacy`; the unified comparison plugin
 `low_entry_score_v6` is not silently upgraded.
@@ -158,11 +159,22 @@ fees and account-ledger evolution; the crawler owns evidence and research.
 plugin, including shared features, typed decisions, CSV/JSON and Email rendering.
 It implements cutoff-only financial selection,
 native reported-period Quality (explicit R1/R2 compatibility retained), DFA/Higuchi features, optional five frozen localization
-heads, and one context/plan/six-factor score/decision. Without a supplied model,
-the ordinary daily entry explicitly uses the versioned **v6 Hybrid rule baseline**;
-it does not manufacture a trained model or prediction. MF-DFA and LPPL are shadow
-diagnostics. No dependencies were added.
+heads, and one context/plan/six-factor score/decision. Without a research bundle,
+the ordinary TWSE ELEC profile uses the **v7 R31 rule baseline**, derived from
+v6 Hybrid. It does not produce a calibrated probability. MF-DFA and LPPL remain
+shadow diagnostics. No dependencies were added.
 
+For `./stockdataanalysis.sh --profile elec`, the minimum LES Final is **70 for
+BUY** and **55 for ordinary BUY_SMALL**. Only a tactical starter whose source
+evidence, Quality, trading status and execution risk checks have passed can use
+the **30-point BUY_SMALL minimum**. A qualifying score is not a fill: account
+limits, PAE allocation and the entry price still apply. See the [R31 policy](docs/releases/les-r31/README.md).
+
+Check the effective local policy without sending mail or running an analysis:
+
+```sh
+./stockdataanalysis.sh --profile elec --check
+```
 DFA512/1024 require 513/1025 cutoff-valid closing observations; five-session
 `delta_dfa512_5`/`delta_dfa1024_5` require 518/1030. These are not calendar-day
 counts. Native `diagnostics.feature_audit.fractal_history` exposes the required,
@@ -182,6 +194,7 @@ and this producer's research-only outputs are refused by ordinary daily settings
 An explicit `./stockdataanalysis.sh --profile elec --les-v7-research-bundle
 /absolute/native/archive/models/JOB_ID/frozen_bundle.json` entry now permits
 current-data **research** inference using a real `READY_TO_FREEZE` native archive.
+Its research admission policy sets its thresholds independently of daily R31.
 It verifies the original dataset/OOF/model archives, uses the frozen ELEC ticker
 universe, isolates PAE state and outputs, and emails a labelled research report
 by default using the existing SMTP configuration. `--check` sends nothing and

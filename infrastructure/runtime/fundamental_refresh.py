@@ -834,10 +834,13 @@ class FundamentalRefreshCoordinator:
         source_repair = bool(getattr(settings, "les_v7_source_repair", False)
             and getattr(settings, "les_v7_rule_baseline", False) and not getattr(crawler, "replay_as_of", None))
         effective_quality = explicit
+        cash_diagnostic_r28 = False
         if source_repair and effective_quality is None and not captured and not strategy:
             from domain.les_v7.rule_baseline import baseline_policy, current_source_baseline_version
-            effective_quality = baseline_policy(market,
-                version=current_source_baseline_version(cutoff))["quality_policy"]
+            from domain.les_v7.individual_cash_r28 import BASELINE as CASH_DIAGNOSTIC_BASELINE
+            version = current_source_baseline_version(cutoff)
+            effective_quality = baseline_policy(market, version=version)["quality_policy"]
+            cash_diagnostic_r28 = version == CASH_DIAGNOSTIC_BASELINE
         audit_repair_r7 = source_repair and is_r7_policy(effective_quality)
         r7_identity = {}
         if audit_repair_r7:
@@ -850,12 +853,17 @@ class FundamentalRefreshCoordinator:
                     ("domain/fundamental_derivation.py", ()),
                     ("domain/text_normalization.py", ()),
                 )))
+        if cash_diagnostic_r28:
+            from infrastructure.fundamentals.parse_identity import source_fingerprint
+            r7_identity["individual_cash_r28"] = source_fingerprint((
+                ("domain/les_v7/individual_cash_r28.py", ()), ("domain/financial_taxonomy.py", ())))
         key = identity(dict(issuer=issuer, market=market, cutoff=cutoff, mapping=FINANCIAL_MAPPING,
             earnings_mapping=EARNINGS_MAPPING,
             source_repair_policy=SOURCE_REPAIR_POLICY_R5 if source_repair else None,
             sources=[{k: row.get(k) for k in ("content_sha256", "revision_id", "available_at", "period_end")}
                      for row in records], **r7_identity))
         compute = lambda: reader(issuer, as_of=cutoff, records=records, market=market,
+            **({"cash_diagnostic_r28": True} if cash_diagnostic_r28 else {}),
             **({"source_repair": True} if source_repair else {}),
             **({"audit_repair_r7": True} if audit_repair_r7 else {}))
         work = current_work()

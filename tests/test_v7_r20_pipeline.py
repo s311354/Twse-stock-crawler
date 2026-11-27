@@ -1,11 +1,12 @@
 """Synthetic full native R20/retained R19 comparison, never performance evidence."""
+from datetime import timedelta
 from copy import deepcopy
 from dataclasses import replace
 from unittest.mock import patch
 
 import pytest
 
-from domain.les_v7.contracts import identity
+from domain.les_v7.contracts import identity, timestamp
 from domain.les_v7.policy_r20 import BASELINE_VERSION as R20, AVAILABLE_AT
 from domain.les_v7.report import validate_report
 from domain.les_v7.rule_baseline import baseline_policy, current_source_baseline_version
@@ -71,13 +72,9 @@ def test_rehashed_score_is_rejected_and_old_policy_identity_unchanged():
 def test_no_retroactive_r20_on_october_27_and_unactivated_candidate_is_not_default():
     assert current_source_baseline_version("2026-10-27T13:30:00+08:00") == "V7_RULE_BASED_BASELINE_R19"
     from domain.les_v7 import policy_r20
-    from domain.les_v7 import policy_r21
-    with patch.object(policy_r20, "DAILY_ACTIVATED_AT", None), patch.object(policy_r21, "DAILY_ACTIVATED_AT", None), \
-            patch("domain.les_v7.policy_r22.DAILY_ACTIVATED_AT", None), \
-            patch("domain.les_v7.policy_r23.DAILY_ACTIVATED_AT", None), \
-            patch("domain.les_v7.policy_r24.DAILY_ACTIVATED_AT", None), \
-            patch("domain.les_v7.policy_r25.DAILY_ACTIVATED_AT", None):
-        assert current_source_baseline_version("2030-01-01T00:00:00Z") == "V7_RULE_BASED_BASELINE_R19"
+    at = timestamp(policy_r20.DAILY_ACTIVATED_AT)
+    with patch.object(policy_r20, "DAILY_ACTIVATED_AT", None):
+        assert current_source_baseline_version(at + timedelta(seconds=1)) == "V7_RULE_BASED_BASELINE_R19"
 
 
 def test_account_cap_cannot_feedback_into_les_score_or_authorize_a_cashless_order():

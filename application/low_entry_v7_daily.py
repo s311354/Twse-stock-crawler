@@ -25,6 +25,23 @@ V7_PROJECTED_COLUMNS = set(V7_DAILY_COLUMNS) | {"低點分數", "低點決策", 
     "Risk Gate", "Risk Reasons", "RewardRisk", "Position Fraction", "建議股數", "Liquidity Status",
     "Entry Candidate", "Entry Rule", "Entry Trigger Price"}
 
+# The owner verifies historical CSV projections against their native reports.
+# Do not reinterpret an already published column when reading an old report.
+_NATIVE_LIQUIDITY_FROM = timestamp("2026-11-21T00:00:00+08:00")
+
+
+def _project_liquidity(diagnostics, cutoff, authorized):
+    from domain.les_v7.policy_r29 import BASELINE_VERSION as R29
+    from domain.les_v7.policy_r30 import BASELINE_VERSION as R30
+    policy = (diagnostics.get("rule_baseline") or {}).get("policy", {})
+    version = policy.get("policy_version")
+    from domain.les_v7.policy_r31 import BASELINE_VERSION as R31
+    if version in {R30, R31} or (version == R29 and timestamp(cutoff) >= _NATIVE_LIQUIDITY_FROM):
+        # Caller validated the bound assessment against the plan/spread/ADV.
+        # A PASS is not account authorization and does not grant any shares.
+        return diagnostics["execution_assessment"]["liquidity"]["state"]
+    return "PASS" if authorized else "UNKNOWN" if diagnostics["features"].get("spread") is None else "NOT_AUTHORIZED"
+
 
 def plain(value, *, preserve_frozen=False):
     """Normalize scalar adapters without expanding trusted immutable proofs.
@@ -228,8 +245,9 @@ def daily_report(history, *, features=None, evidence=None):
         context["rule_baseline"] = True
         context["valuation_earnings"] = extra.get("valuation_earnings", {})
         if attrs.get("les_v7_source_repair") is True:
-            from domain.les_v7.rule_baseline import current_source_baseline_version, INDUSTRY_POLICIES
-            context["rule_baseline_policy_version"] = current_source_baseline_version(cutoff)
+            from domain.les_v7.rule_baseline import daily_source_baseline_version, INDUSTRY_POLICIES
+            context["rule_baseline_policy_version"] = daily_source_baseline_version(
+                cutoff, market=market, profile=meta.get("sector"))
             if context["rule_baseline_policy_version"] in INDUSTRY_POLICIES:
                 from domain.industry_benchmark import INDUSTRY_BENCHMARK_ATTR
                 context["industry_input"] = dict(symbol=symbol,
@@ -310,6 +328,15 @@ def daily_report(history, *, features=None, evidence=None):
             context["native_evidence_source"] = _native_source_packet(history, raw, context)
             options["receipt_producer"] = produce_native_receipts
     report = get_strategy("low_entry_score_v7").evaluate(raw, context=ReadOnlyEvidence(context), features=features, **options)
+    from domain.les_v7.individual_cash_r28 import BASELINE as CASH_BASELINE, DIAGNOSTIC, select_daily_cash_diagnostic
+    from domain.les_v7.policy_r29 import BASELINE_VERSION as R29
+    from domain.les_v7.policy_r30 import BASELINE_VERSION as R30
+    from domain.les_v7.policy_r31 import BASELINE_VERSION as R31
+    if context.get("rule_baseline_policy_version") in {CASH_BASELINE, R29, R30, R31}:
+        quality = report["diagnostics"]["quality"]
+        note = select_daily_cash_diagnostic(plain(extra.get("financial_cash_sources_r28", {})), quality, cutoff=cutoff)
+        if note is not None:
+            report["diagnostics"][DIAGNOSTIC] = note
     if research:
         from domain.les_v7.fr2_policy import apply_fr2_eps
         # Preserve a fully validated original, including daily diagnostics,
@@ -435,8 +462,16 @@ def _project_validated_report(report, *, price_scale=1000., include_report=True)
         required = 72 if d["confirmed"] is True else 62
         from domain.les_v7.rule_baseline import LIMIT_POLICIES
         if d["rule_baseline"]["policy"]["policy_version"] in LIMIT_POLICIES:
-            thresholds = d["rule_baseline"]["policy"]["unified_technical_policy"]
+            policy = d["rule_baseline"]["policy"]
+            thresholds = policy["unified_technical_policy"]
             required = thresholds["buy_minimum"] if strategy["strategy_decision"] == "BUY" else thresholds["small_minimum"]
+            from domain.les_v7.policy_r30 import BASELINE_VERSION as R30
+            from domain.les_v7.policy_r31 import BASELINE_VERSION as R31
+            receipt = {R30: "r30_starter", R31: "r31_starter"}.get(policy["policy_version"])
+            if (receipt and strategy["strategy_decision"] != "BUY"
+                    and not d.get("daily_input_errors")
+                    and d["r19_route_evaluation"][receipt]["eligible_before_score"] is True):
+                required = policy["score_adjustment_policy"]["verified_tactical_policy"]["starter_minimum"]
     elif d.get("fr2") is not None:
         required = 75 if strategy["strategy_decision"] == "BUY" else 65
     else:
@@ -468,13 +503,32 @@ def _project_validated_report(report, *, price_scale=1000., include_report=True)
         "Entry Trigger Price": scaled(plan.get("band", [None, None])[1]),
         "Entry Rule": "REFERENCE_H20_NEXT_SESSION_BAND_REQUIRES_EXECUTION_CHECK",
         "Position Fraction": authorization.get("position_fraction", 0.), "建議股數": authorization.get("indicative_shares", 0),
-        "Liquidity Status": "PASS" if authorized else "UNKNOWN" if d["features"].get("spread") is None else "NOT_AUTHORIZED"}
+        "Liquidity Status": _project_liquidity(d, e["event"]["cutoff_at"], authorized)}
     return projection
 
 
 def build_daily_v7(histories, *, feature_frames=None, evidence=None):
     if feature_frames is not None and len(feature_frames) != len(histories): raise ValueError("V7_FEATURE_COUNT_MISMATCH")
     if evidence is not None and len(evidence) != len(histories): raise ValueError("V7_EVIDENCE_COUNT_MISMATCH")
-    return pd.DataFrame([project_report(daily_report(history,
-        features=feature_frames[i] if feature_frames is not None else None,
-        evidence=evidence[i] if evidence is not None else None)) for i, history in enumerate(histories)])
+    rows = []
+    for i, history in enumerate(histories):
+        packet = evidence[i] if evidence is not None else None
+        if history.empty:
+            # Historical collection retains positional slots for unlisted or
+            # unresolved securities. They have no decision clock or model
+            # operands and are excluded by StrategyDecisionAssembler. Preserve
+            # alignment here without evaluating today's policy at a fallback
+            # bar date, inventing an identity, or manufacturing a model report.
+            if packet is not None: packet.validate(history)
+            row = dict.fromkeys(sorted(V7_PROJECTED_COLUMNS))
+            row.update({"LES v7 Decision": "DATA_INSUFFICIENT", "低點決策": "DATA_INSUFFICIENT",
+                "LES v7 Execution Eligible": False, "LES v7 Trigger": False,
+                "低點理由": "NO_VALID_MARKET_HISTORY", "Risk Reasons": "NO_VALID_MARKET_HISTORY",
+                "Quality Status": "DATA_INSUFFICIENT", "Quality Gate": "UNKNOWN", "Risk Gate": "UNKNOWN",
+                "Liquidity Status": "UNKNOWN", "Falling Knife State": "UNKNOWN",
+                "Position Fraction": 0., "建議股數": 0})
+            rows.append(row)
+        else:
+            rows.append(project_report(daily_report(history,
+                features=feature_frames[i] if feature_frames is not None else None, evidence=packet)))
+    return pd.DataFrame(rows)
